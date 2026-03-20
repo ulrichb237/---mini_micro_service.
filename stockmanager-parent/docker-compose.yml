@@ -1,0 +1,114 @@
+
+# Docker Compose avec configuration sécurisée
+# IMPORTANT: En production, utiliser des secrets Docker ou un gestionnaire de secrets
+
+services:
+  # --- Service de base de données PostgreSQL ---
+  postgres:
+    image: postgres:17
+    container_name: stockmanager-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-stockmanager}
+      POSTGRES_USER: ${DB_USER:-stockmanager}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    # Secrets en production (utiliser Docker secrets ou external secret manager)
+    # Pour Docker Swarm: secrets:
+    #   - db_password
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $POSTGRES_USER" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- Serveur de découverte Eureka ---
+  eureka-server:
+    build: ./eureka-server
+    container_name: eureka-server
+    ports:
+      - "8761:8761"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+      - EUREKA_DASHBOARD_ENABLED=false
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8761/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # --- API Gateway ---
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+      - JWT_SECRET=${JWT_SECRET}
+      - EUREKA_SERVER_URL=http://eureka-server:8761/eureka
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+      user-service:
+        condition: service_started
+    restart: unless-stopped
+
+  # --- User Service ---
+  user-service:
+    build: ./user-service
+    container_name: user-service
+    ports:
+      - "8081:8081"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+      - JWT_SECRET=${JWT_SECRET}
+      - JWT_EXPIRATION=${JWT_EXPIRATION:-3600000}
+      - DB_URL=jdbc:postgresql://postgres:5432/${DB_NAME:-stockmanager_db}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - EUREKA_SERVER_URL=http://eureka-server:8761/eureka
+      - SWAGGER_ENABLED=${SWAGGER_ENABLED:-false}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+  # --- Stock Service ---
+  stock-service:
+    build: ./stock-service
+    container_name: stock-service
+    ports:
+      - "8082:8082"
+    environment:
+      - SPRING_PROFILES_ACTIVE=docker
+      - JWT_SECRET=${JWT_SECRET}
+      - DB_URL=jdbc:postgresql://postgres:5432/${DB_NAME:-stockmanager}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - EUREKA_SERVER_URL=http://eureka-server:8761/eureka
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_healthy
+
+# --- Volumes de données ---
+volumes:
+  postgres_data:
+    driver: local
+
+# --- Réseau ---
+networks:
+  default:
+    name: stockmanager-network
+    driver: bridge
